@@ -114,5 +114,6 @@ func exitCodeSchema() []map[string]any {
 		{"code": ExitUnauthorized, "name": "unauthorized", "meaning": "no token or token rejected; run `pipe2 auth login`"},
 		{"code": ExitNotFound, "name": "not_found", "meaning": "resource (pipeline, run, asset) does not exist"},
 		{"code": ExitForbidden, "name": "forbidden", "meaning": "token is valid but lacks permission"},
+		{"code": ExitApprovalRequired, "name": "approval_required", "meaning": "assistant chat paused awaiting plan, checkpoint, or overage approval"},
 	}
 }

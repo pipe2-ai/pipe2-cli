@@ -32,8 +32,7 @@ type partResult struct {
 
 // runMultipartUpload drives the chunked upload from `pipe2 assets upload`
 // and prints the registered asset. The actual work lives in
-// multipartUploadAsset so the recipe uploader can reuse it and get the URL
-// back instead of printing.
+// multipartUploadAsset, which returns the URL instead of printing.
 func runMultipartUpload(
 	ctx context.Context,
 	client graphql.Client,

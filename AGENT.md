@@ -36,6 +36,11 @@ same command; starting a run and waiting in a later command is unsupported.
 Use the command's stated time limit for `--wait-timeout`; a command that ends
 before its pipeline finishes cancels that child run.
 
+```sh
+pipe2 pipelines estimate transcription --input-json '{"source_asset_id":"ASSET_ID"}' --json
+pipe2 pipelines run transcription --input-json '{"source_asset_id":"ASSET_ID"}' --wait --wait-timeout 100s --json
+```
+
 In a pipeline workspace, discovery returns the real approved pipeline's current
 input and output schemas, model options and estimates. Use supplied asset IDs
 in the fields described by that schema. Choose whether the pipeline is useful
@@ -72,6 +77,9 @@ an unresolved failure or ambiguous dispatch outcome.
     stop and report the failure in a preconfigured unattended session
   - `4` not found
   - `5` forbidden
+  - `6` approval_required — assistant chat turn paused awaiting plan,
+    checkpoint, or overage approval (read `pending_approval` and `next_command`
+    from stdout JSON, confirm with the user, then run `pipe2 chat approve`)
 - **Schema is the source of truth.** Run `pipe2 schema --json` once per
   session; the output lists every command, flag, type, default, and exit
   code. Treat it like an OpenAPI spec.
@@ -170,6 +178,42 @@ extension-based detection.
 pipe2 credits balance --json
 ```
 
+### Video editing assistant chat
+
+Use `pipe2 pipelines` for single-step atomic media operations (generating one
+image or clip, transcribing, adding captions, reframing, removing a watermark).
+Use `pipe2 chat` when delegating multi-step editorial video editing: rough cuts
+across multiple clips, talking-head tightening, B-roll, titles, music mix,
+Style Kits, House Style preferences, or iterative revisions on a project.
+
+```bash
+# Discover built-in Style Kits, custom styles, and saved House Style preferences
+pipe2 styles list --json
+pipe2 styles get editorial-split-screen --json
+pipe2 styles house-style --json
+
+# Start a new conversation and wait for a plan/checkpoint or final render
+pipe2 chat send --asset ASSET_ID --style-kit STYLE_KIT_ID --wait --json "Cut pauses and add titles"
+
+# If exit code is 6 (approval_required), approve and continue waiting
+pipe2 chat approve PLAN_MESSAGE_ID --action plan -c CONVERSATION_ID --wait --json
+
+# Or auto-approve plans, checkpoints, and overages in trusted automation
+pipe2 chat send --asset ASSET_ID --wait --auto-approve --json "Cut pauses and add titles"
+
+# Inspect existing conversations, cancel an active run, or launch an interactive TTY REPL
+pipe2 chat list --json
+pipe2 chat get CONVERSATION_ID --json
+pipe2 chat cancel --turn TURN_ID --plan PLAN_MESSAGE_ID --json
+pipe2 chat repl
+```
+
+In non-interactive scripts and pipes, `pipe2 chat send --wait` never reads
+`stdin` for approval prompts: when confirmation is needed it prints JSON with
+`pending_approval` and `next_command` to `stdout` and exits with code `6`.
+`pipe2 chat repl` requires an interactive terminal and exits with code `2` when
+invoked non-interactively.
+
 ## Discovery
 
 If you don't know which command to use, ask the CLI itself — never guess:
@@ -198,12 +242,13 @@ pipe2 help                           # human-readable
 
 - [`pipe2 assets`](#pipe2-assets) — Upload, inspect, and delete assets
 - [`pipe2 auth`](#pipe2-auth) — Manage Pipe2.ai authentication
+- [`pipe2 chat`](#pipe2-chat) — Converse with the AI video editing assistant
 - [`pipe2 credits`](#pipe2-credits) — Credit balance and history
 - [`pipe2 pipelines`](#pipe2-pipelines) — List, inspect, estimate, and run Pipe2.ai pipelines
-- [`pipe2 recipe`](#pipe2-recipe) — Run cookbook recipes
 - [`pipe2 runs`](#pipe2-runs) — Inspect pipeline runs
 - [`pipe2 schema`](#pipe2-schema) — Dump a machine-readable schema of every command, flag, and exit code
 - [`pipe2 skill`](#pipe2-skill) — Install and inspect the bundled Claude Code skill
+- [`pipe2 styles`](#pipe2-styles) — Inspect video editing Style Kits and House Style preferences
 
 ### `pipe2 assets`
 
@@ -244,7 +289,7 @@ Upload a local file as an asset (image/video/audio)
 Upload a local file and register it as an asset in your library.
 
 The asset is stored in Pipe2.ai's S3 bucket and gets a public URL you can
-pass to any pipeline (e.g. video-trim, transcription, captions) via either
+pass to any pipeline (e.g. video-cut, transcription, motion-graphics) via either
 the asset's id or its url field.
 
 Files at or below 25 MiB use a single PUT. Larger files automatically use
@@ -302,7 +347,6 @@ pipe2 auth login [flags]
 **Flags:**
 
 - `--api-url` (`string`) — override saved API URL
-- `--storage-url` (`string`) — override saved asset-storage base URL
 - `--token` (`string`) — personal access token, or "-" to read from stdin
 
 ### `pipe2 auth logout`
@@ -324,6 +368,119 @@ Show the user identified by the current token
 ```
 pipe2 auth whoami
 ```
+
+### `pipe2 chat`
+
+<!-- anchor: pipe2-chat -->
+
+Converse with the AI video editing assistant
+
+```
+pipe2 chat
+```
+
+### `pipe2 chat approve`
+
+<!-- anchor: pipe2-chat-approve -->
+
+Approve or decline a pending plan, checkpoint, or overage authorization
+
+```
+pipe2 chat approve <plan-message-id> [flags]
+```
+
+**Flags:**
+
+- `--action` (`string`) default `plan` — Approval card type: plan, checkpoint, or overage
+- `--additional-cap-mc` (`int`) default `0` — Optional approved overage cap in millicredits
+- `--auto-approve` (`bool`) — Automatically approve subsequent cards while waiting
+- `--conversation` / `-c` (`string`) — Conversation UUID (required with --wait)
+- `--decline` (`bool`) — Decline the pending approval card instead of approving
+- `--note` (`string`) — Optional review note for checkpoint or overage
+- `--request-id` (`string`) — Overage request ID (required when --action=overage)
+- `--wait` / `-w` (`bool`) — Wait for execution after submitting approval
+- `--wait-timeout` (`duration`) default `15m0s` — Maximum time to wait
+
+### `pipe2 chat cancel`
+
+<!-- anchor: pipe2-chat-cancel -->
+
+Cancel an active assistant turn and/or stop a running plan
+
+```
+pipe2 chat cancel [flags]
+```
+
+**Flags:**
+
+- `--plan` (`string`) — Plan message UUID to stop
+- `--turn` (`string`) — Turn UUID to cancel
+
+### `pipe2 chat get`
+
+<!-- anchor: pipe2-chat-get -->
+
+Get conversation messages, latest turn, and projects
+
+```
+pipe2 chat get <conversation-id> [flags]
+```
+
+**Flags:**
+
+- `--limit` (`int`) default `50` — Maximum messages to return
+
+### `pipe2 chat list`
+
+<!-- anchor: pipe2-chat-list -->
+
+List assistant conversations
+
+```
+pipe2 chat list [flags]
+```
+
+**Flags:**
+
+- `--limit` (`int`) default `20` — Maximum conversations to return
+- `--offset` (`int`) default `0` — Offset for pagination
+
+### `pipe2 chat repl`
+
+<!-- anchor: pipe2-chat-repl -->
+
+Start an interactive assistant session in a terminal
+
+```
+pipe2 chat repl [flags]
+```
+
+**Flags:**
+
+- `--conversation` / `-c` (`string`) — Resume an existing conversation UUID
+- `--style-kit` (`string`) — Optional Style Kit UUID
+- `--wait-timeout` (`duration`) default `15m0s` — Maximum time to wait per turn
+
+### `pipe2 chat send`
+
+<!-- anchor: pipe2-chat-send -->
+
+Send an instruction or follow-up message to the video assistant
+
+```
+pipe2 chat send [message] [flags]
+```
+
+**Flags:**
+
+- `--asset` / `-a` (`stringSlice`) default `[]` — Asset UUID to attach (repeatable)
+- `--auto-approve` (`bool`) — Automatically approve plan, checkpoint, and overage cards while waiting
+- `--conversation` / `-c` (`string`) — Existing conversation UUID (omit to start a new chat)
+- `--idempotency-key` (`string`) — Optional idempotency UUID
+- `--message` / `-m` (`string`) — Prompt or revision feedback (pass '-' to read stdin)
+- `--style-kit` (`string`) — Optional Style Kit UUID
+- `--wait` / `-w` (`bool`) — Wait until the turn settles or pauses for approval
+- `--wait-timeout` (`duration`) default `15m0s` — Maximum time to wait for a turn
 
 ### `pipe2 credits`
 
@@ -368,14 +525,14 @@ Examples:
   pipe2 pipelines estimate --pipeline video-generator --input-json '{"prompt":"a cat"}'
 
 ```
-pipe2 pipelines estimate [flags]
+pipe2 pipelines estimate [PIPELINE] [flags]
 ```
 
 **Flags:**
 
-- `--input` (`string`) — path to JSON input file, or "-" for stdin
+- `--input` (`string`) — path to JSON input file, "-" for stdin, or inline JSON
 - `--input-json` (`string`) — inline JSON input
-- `--pipeline` (`string`) — pipeline slug (required)
+- `--pipeline` (`string`) — pipeline slug, unless given as the argument
 
 ### `pipe2 pipelines get`
 
@@ -426,108 +583,16 @@ Examples:
   pipe2 pipelines run --pipeline video-generator --input-json '{"prompt":"a cat"}' --wait
 
 ```
-pipe2 pipelines run [flags]
+pipe2 pipelines run [PIPELINE] [flags]
 ```
 
 **Flags:**
 
-- `--input` (`string`) — path to JSON input file, or "-" for stdin
+- `--input` (`string`) — path to JSON input file, "-" for stdin, or inline JSON
 - `--input-json` (`string`) — inline JSON input
-- `--pipeline` (`string`) — pipeline slug (required)
+- `--pipeline` (`string`) — pipeline slug, unless given as the argument
 - `--wait` (`bool`) — block until the run reaches a terminal status
-- `--wait-timeout` (`duration`) default `10m0s` — max time to wait when --wait is set
-
-### `pipe2 recipe`
-
-<!-- anchor: pipe2-recipe -->
-
-Run cookbook recipes
-
-Recipes are typed Go programs that orchestrate one or more Pipe2
-pipelines. They ship with the CLI binary.
-
-Examples:
-  pipe2 recipe list
-  pipe2 recipe info dance-reel
-  pipe2 recipe run dance-reel --subject "breakdancer"
-  pipe2 recipe run question-to-reel --question "Why don't clouds fall?"
-
-```
-pipe2 recipe
-```
-
-### `pipe2 recipe download`
-
-<!-- anchor: pipe2-recipe-download -->
-
-Download every step artifact from a --capture-to run
-
-Download the per-step artifacts recorded in a recipe run's state.json.
-
-A run started with --capture-to <dir> writes a state.json recording
-each step's pipeline, run id, and output. download reads that file and
-fetches every step's artifact:
-
-  pipe2 recipe run dance-reel --capture-to ./out
-  pipe2 recipe download --from ./out
-
-Files land as step-<n>-<pipeline>.<ext>. Use --to to write elsewhere.
-
-Asset paths are resolved against the configured storage base — set it
-once with 'pipe2 auth login --storage-url ...' or per-call via
-$PIPE2_STORAGE_URL.
-
-```
-pipe2 recipe download [flags]
-```
-
-**Flags:**
-
-- `--from` (`string`) — capture directory containing state.json (required)
-- `--to` (`string`) — output directory (default: same as --from)
-
-### `pipe2 recipe info`
-
-<!-- anchor: pipe2-recipe-info -->
-
-Pretty-print a recipe's manifest
-
-```
-pipe2 recipe info <slug>
-```
-
-### `pipe2 recipe list`
-
-<!-- anchor: pipe2-recipe-list -->
-
-List recipes compiled into this binary
-
-```
-pipe2 recipe list
-```
-
-### `pipe2 recipe run`
-
-<!-- anchor: pipe2-recipe-run -->
-
-Execute a recipe end-to-end
-
-```
-pipe2 recipe run <slug> [--<input> <value> ...] [flags]
-```
-
-**Flags:**
-
-- `--asset` (`string`) — shortcut for an already-uploaded source asset: equivalent to setting the recipe's `source` input to <id-or-url> with --no-fetch
-- `--capture-to` (`string`) — directory where Capture writes per-step artifacts and the final hero output
-- `--cookies` (`string`) — path to a Netscape cookies.txt file for the client-side yt-dlp fetch (yt-dlp --cookies); the headless/CI alternative to --cookies-from-browser
-- `--cookies-from-browser` (`string`) — browser to load cookies from for the client-side yt-dlp fetch of a remote --input (yt-dlp --cookies-from-browser) — the fix for YouTube's "Sign in to confirm you're not a bot" wall. e.g. chrome, firefox, safari, edge, or chrome:Default
-- `--dry-run` (`bool`) — resolve inputs and log the chain that would run, but skip dispatch (no credits charged, no auth required)
-- `--estimate` (`bool`) — fetch credit cost for each step via the API and print a running total (composes with --dry-run for a no-spend cost preview; requires auth)
-- `--no-fetch` (`bool`) — treat every source input as an already-uploaded asset reference (URL / id / /s3 path) and pass it through verbatim — skip the client-side download + upload of remote URLs
-- `--resume` (`bool`) — reuse step outputs recorded in <capture-to>/state.json from a prior run; only steps not yet recorded are dispatched
-- `--stop-before-step` (`int`) default `0` — pause before this numbered pipeline call; inspect captures, then continue with --resume
-- `--ytdlp-extractor-args` (`stringArray`) default `[]` — repeatable yt-dlp --extractor-args value for the remote --input fetch (e.g. youtube:player_client=tv); power-user escape hatch
+- `--wait-timeout` (`duration`) default `10m0s` — max time to wait when --wait is set: 15m, 90s, or a number of seconds
 
 ### `pipe2 runs`
 
@@ -633,3 +698,50 @@ Print the bundled SKILL.md to stdout
 ```
 pipe2 skill show
 ```
+
+### `pipe2 styles`
+
+<!-- anchor: pipe2-styles -->
+
+Inspect video editing Style Kits and House Style preferences
+
+```
+pipe2 styles
+```
+
+### `pipe2 styles get`
+
+<!-- anchor: pipe2-styles-get -->
+
+Get full Style Kit details including creative direction markdown
+
+```
+pipe2 styles get <id-or-slug>
+```
+
+### `pipe2 styles house-style`
+
+<!-- anchor: pipe2-styles-house-style -->
+
+Read your saved recurring House Style preferences
+
+```
+pipe2 styles house-style
+```
+
+### `pipe2 styles list`
+
+<!-- anchor: pipe2-styles-list -->
+
+List available built-in Style Kits and your saved custom styles
+
+```
+pipe2 styles list [flags]
+```
+
+**Flags:**
+
+- `--builtin` (`bool`) — Include only built-in style presets
+- `--category` (`string`) — Filter by style category (e.g. talking_head)
+- `--limit` (`int`) default `50` — Maximum style kits to return
+- `--offset` (`int`) default `0` — Offset for pagination

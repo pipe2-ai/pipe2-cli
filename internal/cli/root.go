@@ -58,10 +58,11 @@ It is designed to be invoked by both humans and AI agents:
 	root.AddCommand(
 		newAuthCmd(),
 		newPipelinesCmd(),
-		newRecipeCmd(),
 		newRunsCmd(),
 		newAssetsCmd(),
 		newCreditsCmd(),
+		newChatCmd(),
+		newStylesCmd(),
 		newSchemaCmd(),
 		newSkillCmd(),
 	)
@@ -93,12 +94,13 @@ func (e *ExitError) Unwrap() error { return e.Err }
 //	4  not found (404 from API)
 //	5  permission denied
 const (
-	ExitOK            = 0
-	ExitGeneric       = 1
-	ExitUsage         = 2
-	ExitUnauthorized  = 3
-	ExitNotFound      = 4
-	ExitForbidden     = 5
+	ExitOK               = 0
+	ExitGeneric          = 1
+	ExitUsage            = 2
+	ExitUnauthorized     = 3
+	ExitNotFound         = 4
+	ExitForbidden        = 5
+	ExitApprovalRequired = 6
 )
 
 // ExitCodeFor inspects an error chain for an ExitError and returns its code,

@@ -1,6 +1,6 @@
 ---
 name: pipe2-cli
-description: Use when interacting with Pipe2.ai pipelines, runs, assets, or credits from the command line — listing/dispatching pipelines, inspecting run status, downloading or deleting assets, or checking credit balance. Triggers on any task that needs to call the Pipe2.ai API as a developer or background agent.
+description: Use when interacting with Pipe2.ai pipelines, video editing assistant chats, Style Kits, House Style preferences, runs, assets, or credits from the command line — listing/dispatching pipelines, driving multi-step video editing conversations, browsing presets, inspecting run status, downloading or deleting assets, or checking credit balance. Triggers on any task that needs to call the Pipe2.ai API as a developer or background agent.
 ---
 
 # Pipe2.ai CLI
@@ -41,6 +41,11 @@ same command; starting a run and waiting in a later command is unsupported.
 Use the command's stated time limit for `--wait-timeout`; a command that ends
 before its pipeline finishes cancels that child run.
 
+```sh
+pipe2 pipelines estimate transcription --input-json '{"source_asset_id":"ASSET_ID"}' --json
+pipe2 pipelines run transcription --input-json '{"source_asset_id":"ASSET_ID"}' --wait --wait-timeout 100s --json
+```
+
 In a pipeline workspace, discovery returns the real approved pipeline's current
 input and output schemas, model options and estimates. Use supplied asset IDs
 in the fields described by that schema. Choose whether the pipeline is useful
@@ -77,6 +82,9 @@ an unresolved failure or ambiguous dispatch outcome.
     stop and report the failure in a preconfigured unattended session
   - `4` not found
   - `5` forbidden
+  - `6` approval_required — assistant chat turn paused awaiting plan,
+    checkpoint, or overage approval (read `pending_approval` and `next_command`
+    from stdout JSON, confirm with the user, then run `pipe2 chat approve`)
 - **Schema is the source of truth.** Run `pipe2 schema --json` once per
   session; the output lists every command, flag, type, default, and exit
   code. Treat it like an OpenAPI spec.
@@ -174,6 +182,42 @@ extension-based detection.
 ```bash
 pipe2 credits balance --json
 ```
+
+### Video editing assistant chat
+
+Use `pipe2 pipelines` for single-step atomic media operations (generating one
+image or clip, transcribing, adding captions, reframing, removing a watermark).
+Use `pipe2 chat` when delegating multi-step editorial video editing: rough cuts
+across multiple clips, talking-head tightening, B-roll, titles, music mix,
+Style Kits, House Style preferences, or iterative revisions on a project.
+
+```bash
+# Discover built-in Style Kits, custom styles, and saved House Style preferences
+pipe2 styles list --json
+pipe2 styles get editorial-split-screen --json
+pipe2 styles house-style --json
+
+# Start a new conversation and wait for a plan/checkpoint or final render
+pipe2 chat send --asset ASSET_ID --style-kit STYLE_KIT_ID --wait --json "Cut pauses and add titles"
+
+# If exit code is 6 (approval_required), approve and continue waiting
+pipe2 chat approve PLAN_MESSAGE_ID --action plan -c CONVERSATION_ID --wait --json
+
+# Or auto-approve plans, checkpoints, and overages in trusted automation
+pipe2 chat send --asset ASSET_ID --wait --auto-approve --json "Cut pauses and add titles"
+
+# Inspect existing conversations, cancel an active run, or launch an interactive TTY REPL
+pipe2 chat list --json
+pipe2 chat get CONVERSATION_ID --json
+pipe2 chat cancel --turn TURN_ID --plan PLAN_MESSAGE_ID --json
+pipe2 chat repl
+```
+
+In non-interactive scripts and pipes, `pipe2 chat send --wait` never reads
+`stdin` for approval prompts: when confirmation is needed it prints JSON with
+`pending_approval` and `next_command` to `stdout` and exits with code `6`.
+`pipe2 chat repl` requires an interactive terminal and exits with code `2` when
+invoked non-interactively.
 
 ## Discovery
 

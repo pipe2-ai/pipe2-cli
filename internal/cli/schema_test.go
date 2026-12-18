@@ -19,7 +19,7 @@ func TestSchemaCommandTreeShape(t *testing.T) {
 	// Mandatory top-level subcommands. Any one of these missing means
 	// either the command was deleted or the schema walker is broken.
 	mandatory := []string{
-		"auth", "pipelines", "runs", "assets", "credits", "schema", "skill",
+		"auth", "pipelines", "runs", "assets", "credits", "chat", "styles", "schema", "skill",
 	}
 	have := map[string]bool{}
 	for _, c := range got.Children {
@@ -59,6 +59,7 @@ func TestExitCodeSchemaIsStable(t *testing.T) {
 		3: "unauthorized",
 		4: "not_found",
 		5: "forbidden",
+		6: "approval_required",
 	}
 	for _, e := range exitCodeSchema() {
 		code := int(e["code"].(int))

@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pipe2 "github.com/pipe2-ai/sdk-go"
 )
@@ -193,4 +194,45 @@ func executePipelineModelsForTest(t *testing.T, args ...string) ([]byte, error) 
 		t.Fatal(err)
 	}
 	return data, runErr
+}
+
+func TestPipelineRunTakesTheSlugInlineInputAndSecondsTheNaturalWay(t *testing.T) {
+	for _, test := range []struct {
+		flag string
+		args []string
+		want string
+		fail bool
+	}{
+		{flag: "transcription", want: "transcription"},
+		{args: []string{"transcription"}, want: "transcription"},
+		{flag: "transcription", args: []string{"transcription"}, want: "transcription"},
+		{flag: "music-generator", args: []string{"transcription"}, fail: true},
+		{fail: true},
+	} {
+		got, err := pipelineSlug(test.flag, test.args)
+		if (err != nil) != test.fail || got != test.want {
+			t.Errorf("pipelineSlug(%q, %q) = %q, %v", test.flag, test.args, got, err)
+		}
+	}
+	for _, input := range []string{`{"source_asset_id":"a"}`, ` {"source_asset_id":"a"}`} {
+		raw, err := readInput(input, "")
+		if err != nil || string(raw) != input {
+			t.Errorf("readInput(%q) = %q, %v", input, raw, err)
+		}
+	}
+	if _, err := readInput(`{"a":1}`, `{"a":1}`); err == nil {
+		t.Error("JSON in both --input and --input-json was accepted")
+	}
+	for value, want := range map[string]time.Duration{"100": 100 * time.Second, "1.5": 1500 * time.Millisecond, "15m": 15 * time.Minute, "90s": 90 * time.Second} {
+		var got seconds
+		if err := got.Set(value); err != nil || time.Duration(got) != want {
+			t.Errorf("--wait-timeout %s = %v, %v", value, time.Duration(got), err)
+		}
+	}
+	for _, value := range []string{"soon", "-5", "-1m"} {
+		var got seconds
+		if err := got.Set(value); err == nil {
+			t.Errorf("--wait-timeout %s was accepted", value)
+		}
+	}
 }

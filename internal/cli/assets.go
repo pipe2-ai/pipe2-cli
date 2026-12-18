@@ -180,7 +180,7 @@ func newAssetsUploadCmd() *cobra.Command {
 		Long: `Upload a local file and register it as an asset in your library.
 
 The asset is stored in Pipe2.ai's S3 bucket and gets a public URL you can
-pass to any pipeline (e.g. video-trim, transcription, captions) via either
+pass to any pipeline (e.g. video-cut, transcription, motion-graphics) via either
 the asset's id or its url field.
 
 Files at or below 25 MiB use a single PUT. Larger files automatically use

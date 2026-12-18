@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -110,16 +112,18 @@ func newPipelinesModelsCmd() *cobra.Command {
 func newPipelinesEstimateCmd() *cobra.Command {
 	var slug, inputFile, inputStr string
 	c := &cobra.Command{
-		Use:   "estimate",
+		Use:   "estimate [PIPELINE]",
 		Short: "Estimate pipeline credit cost",
 		Long: `Estimate the credit reservation and expected charge for a pipeline input without dispatching a run.
 
 Examples:
   pipe2 pipelines estimate --pipeline video-generator --input ./input.json
   pipe2 pipelines estimate --pipeline video-generator --input-json '{"prompt":"a cat"}'`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if slug == "" {
-				return &ExitError{Code: ExitUsage, Err: fmt.Errorf("--pipeline is required")}
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			slug, err := pipelineSlug(slug, args)
+			if err != nil {
+				return &ExitError{Code: ExitUsage, Err: err}
 			}
 			raw, err := readInput(inputFile, inputStr)
 			if err != nil {
@@ -139,8 +143,8 @@ Examples:
 			return Out(resp.Estimate_pipeline_cost)
 		},
 	}
-	c.Flags().StringVar(&slug, "pipeline", "", "pipeline slug (required)")
-	c.Flags().StringVar(&inputFile, "input", "", `path to JSON input file, or "-" for stdin`)
+	c.Flags().StringVar(&slug, "pipeline", "", "pipeline slug, unless given as the argument")
+	c.Flags().StringVar(&inputFile, "input", "", `path to JSON input file, "-" for stdin, or inline JSON`)
 	c.Flags().StringVar(&inputStr, "input-json", "", "inline JSON input")
 	return c
 }
@@ -151,10 +155,10 @@ func newPipelinesRunCmd() *cobra.Command {
 		inputFile string
 		inputStr  string
 		wait      bool
-		waitTO    time.Duration
+		waitTO    = seconds(10 * time.Minute)
 	)
 	c := &cobra.Command{
-		Use:   "run",
+		Use:   "run [PIPELINE]",
 		Short: "Dispatch a pipeline run",
 		Long: `Dispatch a pipeline run with the given JSON input.
 
@@ -162,9 +166,11 @@ Examples:
   pipe2 pipelines run --pipeline video-generator --input ./input.json
   echo '{"prompt":"a cat"}' | pipe2 pipelines run --pipeline video-generator --input -
   pipe2 pipelines run --pipeline video-generator --input-json '{"prompt":"a cat"}' --wait`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if slug == "" {
-				return &ExitError{Code: ExitUsage, Err: fmt.Errorf("--pipeline is required")}
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			slug, err := pipelineSlug(slug, args)
+			if err != nil {
+				return &ExitError{Code: ExitUsage, Err: err}
 			}
 			raw, err := readInput(inputFile, inputStr)
 			if err != nil {
@@ -185,7 +191,7 @@ Examples:
 			if wait && resp.Run_pipeline != nil {
 				runID := resp.Run_pipeline.Run_id
 				Status("waiting for run %s...", runID)
-				final, err := waitForRun(cmd.Context(), client, runID, waitTO)
+				final, err := waitForRun(cmd.Context(), client, runID, time.Duration(waitTO))
 				if err != nil {
 					return err
 				}
@@ -194,17 +200,52 @@ Examples:
 			return Out(result)
 		},
 	}
-	c.Flags().StringVar(&slug, "pipeline", "", "pipeline slug (required)")
-	c.Flags().StringVar(&inputFile, "input", "", `path to JSON input file, or "-" for stdin`)
+	c.Flags().StringVar(&slug, "pipeline", "", "pipeline slug, unless given as the argument")
+	c.Flags().StringVar(&inputFile, "input", "", `path to JSON input file, "-" for stdin, or inline JSON`)
 	c.Flags().StringVar(&inputStr, "input-json", "", "inline JSON input")
 	c.Flags().BoolVar(&wait, "wait", false, "block until the run reaches a terminal status")
-	c.Flags().DurationVar(&waitTO, "wait-timeout", 10*time.Minute, "max time to wait when --wait is set")
+	c.Flags().Var(&waitTO, "wait-timeout", "max time to wait when --wait is set: 15m, 90s, or a number of seconds")
 	return c
 }
 
+// pipelineSlug is the slug given by --pipeline or as the one argument.
+func pipelineSlug(flag string, args []string) (string, error) {
+	switch {
+	case len(args) == 1 && flag != "" && flag != args[0]:
+		return "", fmt.Errorf("two pipelines given: %q and --pipeline %q", args[0], flag)
+	case len(args) == 1:
+		return args[0], nil
+	case flag == "":
+		return "", fmt.Errorf("--pipeline is required")
+	}
+	return flag, nil
+}
+
+// seconds is a duration flag that also takes a plain number of seconds.
+type seconds time.Duration
+
+func (s *seconds) String() string { return time.Duration(*s).String() }
+func (s *seconds) Type() string   { return "duration" }
+
+func (s *seconds) Set(value string) error {
+	if d, err := time.ParseDuration(value); err == nil && d >= 0 {
+		*s = seconds(d)
+		return nil
+	}
+	n, err := strconv.ParseFloat(value, 64)
+	if err != nil || n < 0 {
+		return fmt.Errorf("want a duration such as 15m or 90s, or a number of seconds")
+	}
+	*s = seconds(time.Duration(n * float64(time.Second)))
+	return nil
+}
+
 // readInput resolves a file/stdin/inline-json combo into raw bytes. Exactly
-// one source must be supplied.
+// one source must be supplied; JSON given to --input itself counts as inline.
 func readInput(file, inline string) ([]byte, error) {
+	if strings.HasPrefix(strings.TrimSpace(file), "{") && inline == "" {
+		file, inline = "", file
+	}
 	if (file == "" && inline == "") || (file != "" && inline != "") {
 		return nil, fmt.Errorf("exactly one of --input or --input-json is required")
 	}

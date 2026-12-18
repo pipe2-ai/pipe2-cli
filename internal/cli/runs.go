@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
@@ -140,9 +142,13 @@ func waitForRun(
 		if terminalStatuses[row.Status] {
 			if row.Status != "completed" {
 				// Non-zero exit even on --json so agent shell scripts can branch.
+				reason := fmt.Sprintf("run terminated with status=%s", row.Status)
+				if row.Error_message != nil && strings.TrimSpace(*row.Error_message) != "" {
+					reason += ": " + strings.TrimSpace(*row.Error_message)
+				}
 				return row, &ExitError{
 					Code: ExitGeneric,
-					Err:  fmt.Errorf("run terminated with status=%s", row.Status),
+					Err:  errors.New(reason),
 				}
 			}
 			return row, nil
