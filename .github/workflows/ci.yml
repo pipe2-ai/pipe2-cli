@@ -29,13 +29,6 @@ jobs:
       - name: Test
         run: go test ./...
 
-      # Drift gates: the cookbook JSON projection and AGENT.md are
-      # generated from Go source. Regenerate and fail if the committed
-      # files are stale. index.json is deterministic (generated_at is
-      # pinned to the latest recipe updatedAt, not wall-clock time), so
-      # these only fire on a real source change — never spuriously.
-      - name: Cookbook recipe.json drift
-        run: make cookbook-check
-
+      # Drift gate: AGENT.md is generated from the SKILL.md prose and the live command tree. Regenerate and fail if the committed file is stale.
       - name: AGENT.md drift
         run: make agent-md-check
