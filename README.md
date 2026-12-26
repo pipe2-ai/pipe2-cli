@@ -107,6 +107,12 @@ Resolution order: flag > env > file > built-in default.
 | 4    | not_found      | resource missing                                 |
 | 5    | forbidden      | token valid but insufficient permission          |
 
+## Related
+
+- [Pipe2.ai](https://pipe2.ai) — pipeline catalog, pricing, and video editor
+- [Pipe2.ai Chrome Extension](https://pipe2.ai/chrome-extension) — edit videos, burn captions, and run AI pipelines from Chrome's side panel
+- [Documentation](https://pipe2.ai/docs/cli/) — CLI quickstart and command reference
+
 ## License
 
 MIT

@@ -105,7 +105,7 @@ func TestChatListAndGet(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"conversations_by_pk":{"id":"c1","title":"Launch Trailer","created_at":"2026-12-01T00:00:00Z"}}}`))
 		case "GetMessages":
 			_, _ = w.Write([]byte(`{"data":{"messages":[{"id":"m1","seq":1,"role":"assistant","kind":"text","status":"completed","text":"Edited v1 ready.","turn_id":"t1","created_at":"2026-12-01T00:00:01Z"}]}}`))
-		case "GetChatProjects":
+		case "GetConversationProjects":
 			_, _ = w.Write([]byte(`{"data":{"projects":[{"id":"p1","updated_at":"2026-12-01T00:00:02Z"}]}}`))
 		case "GetLatestTurn":
 			_, _ = w.Write([]byte(`{"data":{"turns":[{"id":"t1","status":"completed","charged_mc":1500,"created_at":"2026-12-01T00:00:00Z"}]}}`))
@@ -140,6 +140,7 @@ func TestChatSendWaitApprovalPauseAndManualApprove(t *testing.T) {
 	var mu sync.Mutex
 	planStatus := "pending"
 	turnStatus := "running"
+	var sendVars map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -154,6 +155,7 @@ func TestChatSendWaitApprovalPauseAndManualApprove(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.OperationName {
 		case "AssistantSendMessage":
+			sendVars = req.Variables
 			planStatus = "pending"
 			turnStatus = "running"
 			_, _ = w.Write([]byte(`{"data":{"assistant_send_message":{"conversation_id":"conv-pause","message_id":"u1","turn_id":"turn-pause"}}}`))
@@ -161,7 +163,7 @@ func TestChatSendWaitApprovalPauseAndManualApprove(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"turns":[{"id":"turn-pause","status":"` + turnStatus + `","charged_mc":2000,"created_at":"2026-12-01T00:00:00Z"}]}}`))
 		case "GetMessages":
 			_, _ = w.Write([]byte(`{"data":{"messages":[{"id":"plan-9","seq":2,"role":"assistant","kind":"plan","status":"` + planStatus + `","text":"Trim pauses (2 credits)","turn_id":"turn-pause","created_at":"2026-12-01T00:00:01Z"}]}}`))
-		case "GetChatProjects":
+		case "GetConversationProjects":
 			_, _ = w.Write([]byte(`{"data":{"projects":[]}}`))
 		case "AssistantAnswerPlan":
 			planStatus = "completed"
@@ -174,8 +176,14 @@ func TestChatSendWaitApprovalPauseAndManualApprove(t *testing.T) {
 	defer srv.Close()
 	setupCLITestEnv(t, srv.URL)
 
-	pauseOut, pauseErr := runCLICmd(t, "--json", "chat", "send", "--wait", "Tighten my video")
+	pauseOut, pauseErr := runCLICmd(t, "--json", "chat", "send", "--wait", "--unattended", "--auto-approve-max-credits", "12.5", "Tighten my video")
 	assertExitCode(t, pauseErr, ExitApprovalRequired)
+	if sendVars["unattended"] != true {
+		t.Fatalf("expected unattended=true forwarded, got %v", sendVars["unattended"])
+	}
+	if aaVal, _ := sendVars["auto_approve_max_mc"].(float64); aaVal != 12500 {
+		t.Fatalf("expected auto_approve_max_mc=12500 forwarded, got %v", sendVars["auto_approve_max_mc"])
+	}
 
 	var paused chatStateOutput
 	if err := json.Unmarshal([]byte(pauseOut), &paused); err != nil {
@@ -237,7 +245,7 @@ func TestChatSendWaitAutoApproveFullLifecycle(t *testing.T) {
 			default:
 				_, _ = w.Write([]byte(`{"data":{"messages":[{"id":"pm1","seq":2,"role":"assistant","kind":"plan","status":"completed","text":"Edit plan (3 credits)","turn_id":"t-auto","created_at":"2026-12-01T00:00:01Z"},{"id":"mfinal","seq":5,"role":"assistant","kind":"text","status":"completed","text":"All edits rendered cleanly.","turn_id":"t-auto","created_at":"2026-12-01T00:00:04Z"}]}}`))
 			}
-		case "GetChatProjects":
+		case "GetConversationProjects":
 			_, _ = w.Write([]byte(`{"data":{"projects":[{"id":"proj-auto","updated_at":"2026-12-01T00:00:05Z"}]}}`))
 		case "AssistantAnswerPlan":
 			approvedOps = append(approvedOps, "plan")
@@ -321,3 +329,111 @@ func TestChatValidationCancelAndNonTTYRepl(t *testing.T) {
 	_, err = runCLICmd(t, "chat", "repl")
 	assertExitCode(t, err, ExitUsage)
 }
+
+func TestChatDescOrderingTerminalStatusesAndPriceChanged(t *testing.T) {
+	// 1. seq DESC ordering (real Hasura order) picks newest reply, plan status, and pending approval.
+	descMsgs := []chatMessageView{
+		{ID: "m5", Seq: 5, Role: "assistant", Kind: "text", Text: "Newest reply", TurnID: strPtr("t1")},
+		{ID: "pm1", Seq: 4, Role: "assistant", Kind: "plan", Status: strPtr("done"), Text: "Plan done", TurnID: strPtr("t1")},
+		{ID: "m2", Seq: 2, Role: "assistant", Kind: "text", Text: "Older reply", TurnID: strPtr("t1")},
+		{ID: "pm0", Seq: 1, Role: "assistant", Kind: "plan", Status: strPtr("pending"), Text: "Stale plan", TurnID: strPtr("t1")},
+	}
+	if got := latestCLIAssistantReply(descMsgs, "t1"); got != "Newest reply" {
+		t.Fatalf("latestCLIAssistantReply(DESC) = %q, want Newest reply", got)
+	}
+	if got := findChatPlanStatus(descMsgs, "", "t1"); got != "done" {
+		t.Fatalf("findChatPlanStatus(DESC) = %q, want done", got)
+	}
+	if pending := findChatPendingApproval(descMsgs, "t1", "", nil); pending == nil || pending.approval.PlanMessageID != "pm0" {
+		t.Fatalf("expected pending pm0 when only pm0 is pending, got %+v", pending)
+	}
+
+	// Newer pending plan wins over older pending plan in DESC order.
+	twoPending := []chatMessageView{
+		{ID: "pm-new", Seq: 10, Role: "assistant", Kind: "plan", Status: strPtr("pending"), Text: "New plan", TurnID: strPtr("t1")},
+		{ID: "pm-old", Seq: 3, Role: "assistant", Kind: "plan", Status: strPtr("pending"), Text: "Old plan", TurnID: strPtr("t1")},
+	}
+	if pending := findChatPendingApproval(twoPending, "t1", "", nil); pending == nil || pending.approval.PlanMessageID != "pm-new" {
+		t.Fatalf("expected newest pending pm-new in DESC order, got %+v", pending)
+	}
+
+	// 2. Terminal plan statuses done/partly_done/same/stopped normalize cleanly in waitForChatTurn.
+	for _, tc := range []struct {
+		planStatus string
+		wantStatus string
+		wantExit   int
+	}{
+		{planStatus: "done", wantStatus: "completed", wantExit: ExitOK},
+		{planStatus: "partly_done", wantStatus: "partial", wantExit: ExitOK},
+		{planStatus: "same", wantStatus: "same", wantExit: ExitOK},
+		{planStatus: "stopped", wantStatus: "stopped", wantExit: ExitGeneric},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				OperationName string `json:"operationName"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			switch req.OperationName {
+			case "AssistantSendMessage":
+				_, _ = w.Write([]byte(`{"data":{"assistant_send_message":{"conversation_id":"c-term","message_id":"u1","turn_id":"t-term"}}}`))
+			case "GetLatestTurn":
+				_, _ = w.Write([]byte(`{"data":{"turns":[{"id":"t-term","status":"running","charged_mc":1000,"created_at":"2026-12-01T00:00:00Z"}]}}`))
+			case "GetMessages":
+				_, _ = w.Write([]byte(`{"data":{"messages":[{"id":"pm-term","seq":2,"role":"assistant","kind":"plan","status":"` + tc.planStatus + `","text":"Done","turn_id":"t-term","created_at":"2026-12-01T00:00:02Z"},{"id":"u1","seq":1,"role":"user","kind":"text","text":"Edit","turn_id":"t-term","created_at":"2026-12-01T00:00:01Z"}]}}`))
+			case "GetConversationProjects":
+				_, _ = w.Write([]byte(`{"data":{"projects":[]}}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{}}`))
+			}
+		}))
+		setupCLITestEnv(t, srv.URL)
+		out, err := runCLICmd(t, "--json", "chat", "send", "--wait", "Edit")
+		srv.Close()
+		assertExitCode(t, err, tc.wantExit)
+		var state chatStateOutput
+		if uerr := json.Unmarshal([]byte(out), &state); uerr != nil {
+			t.Fatalf("status=%s unmarshal err=%v out=%s", tc.planStatus, uerr, out)
+		}
+		if state.Status != tc.wantStatus {
+			t.Fatalf("planStatus=%s got status=%q, want %q", tc.planStatus, state.Status, tc.wantStatus)
+		}
+	}
+
+	// 3. price_changed=true returns ExitApprovalRequired instead of looping.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OperationName string `json:"operationName"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.OperationName {
+		case "AssistantSendMessage":
+			_, _ = w.Write([]byte(`{"data":{"assistant_send_message":{"conversation_id":"c-pc","message_id":"u1","turn_id":"t-pc"}}}`))
+		case "GetLatestTurn":
+			_, _ = w.Write([]byte(`{"data":{"turns":[{"id":"t-pc","status":"running","charged_mc":0,"created_at":"2026-12-01T00:00:00Z"}]}}`))
+		case "GetMessages":
+			_, _ = w.Write([]byte(`{"data":{"messages":[{"id":"pm-pc","seq":2,"role":"assistant","kind":"plan","status":"pending","text":"Edit plan","turn_id":"t-pc","created_at":"2026-12-01T00:00:01Z"}]}}`))
+		case "AssistantAnswerPlan":
+			_, _ = w.Write([]byte(`{"data":{"assistant_answer_plan":{"plan_message_id":"pm-pc","status":"pending","price_changed":true}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		}
+	}))
+	defer srv.Close()
+	setupCLITestEnv(t, srv.URL)
+
+	autoOut, autoErr := runCLICmd(t, "--json", "chat", "send", "--wait", "--auto-approve", "Edit")
+	assertExitCode(t, autoErr, ExitApprovalRequired)
+	if !strings.Contains(autoOut, `"approval_required"`) {
+		t.Fatalf("expected approval_required JSON on price_changed, got %s", autoOut)
+	}
+
+	appOut, appErr := runCLICmd(t, "--json", "chat", "approve", "pm-pc", "--conversation", "c-pc", "--wait")
+	assertExitCode(t, appErr, ExitApprovalRequired)
+	if !strings.Contains(appOut, `"price_changed": true`) {
+		t.Fatalf("expected price_changed JSON on chat approve --wait, got %s", appOut)
+	}
+}
+
+func strPtr(s string) *string { return &s }

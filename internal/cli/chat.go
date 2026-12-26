@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -174,7 +175,7 @@ func newChatGetCmd() *cobra.Command {
 			if err != nil {
 				return classifyAPIError(err)
 			}
-			projResp, _ := pipe2.GetChatProjects(cmd.Context(), client, convID)
+			projResp, _ := pipe2.GetConversationProjects(cmd.Context(), client, convID)
 			turnResp, _ := pipe2.GetLatestTurn(cmd.Context(), client, convID)
 
 			msgs := mapCLIChatMessages(msgResp.Messages)
@@ -227,14 +228,16 @@ func newChatGetCmd() *cobra.Command {
 
 func newChatSendCmd() *cobra.Command {
 	var (
-		messageFlag  string
-		convID       string
-		assets       []string
-		styleKitID   string
-		idemKey      string
-		wait         bool
-		waitTimeout  time.Duration
-		autoApprove  bool
+		messageFlag           string
+		convID                string
+		assets                []string
+		styleKitID            string
+		idemKey               string
+		wait                  bool
+		waitTimeout           time.Duration
+		autoApprove           bool
+		unattended            bool
+		autoApproveMaxCredits float64
 	)
 	c := &cobra.Command{
 		Use:   "send [message]",
@@ -279,7 +282,20 @@ func newChatSendCmd() *cobra.Command {
 				}
 			}
 
-			sendResp, err := pipe2.AssistantSendMessage(cmd.Context(), client, convPtr, text, assets, stylePtr, nil, idemKey)
+			var unattendedPtr *bool
+			if cmd.Flags().Changed("unattended") {
+				u := unattended
+				unattendedPtr = &u
+			}
+			var autoApproveMaxMCPtr *int
+			if autoApproveMaxCredits > 0 {
+				mc := int(math.Round(autoApproveMaxCredits * 1000))
+				if mc > 0 {
+					autoApproveMaxMCPtr = &mc
+				}
+			}
+
+			sendResp, err := pipe2.AssistantSendMessage(cmd.Context(), client, convPtr, text, assets, stylePtr, nil, idemKey, unattendedPtr, autoApproveMaxMCPtr)
 			if err != nil {
 				return classifyAPIError(err)
 			}
@@ -309,6 +325,8 @@ func newChatSendCmd() *cobra.Command {
 	c.Flags().BoolVarP(&wait, "wait", "w", false, "Wait until the turn settles or pauses for approval")
 	c.Flags().DurationVar(&waitTimeout, "wait-timeout", 15*time.Minute, "Maximum time to wait for a turn")
 	c.Flags().BoolVar(&autoApprove, "auto-approve", false, "Automatically approve plan, checkpoint, and overage cards while waiting")
+	c.Flags().BoolVar(&unattended, "unattended", false, "Run the turn autonomously without interactive forms or extra summary turns")
+	c.Flags().Float64Var(&autoApproveMaxCredits, "auto-approve-max-credits", 0, "Automatically approve a proposed plan on the server if its ceiling fits within this credit cap (0-100)")
 	return c
 }
 
@@ -370,6 +388,27 @@ func newChatApproveCmd() *cobra.Command {
 			status, priceChanged, err := applyChatApproval(cmd.Context(), client, dec)
 			if err != nil {
 				return classifyAPIError(err)
+			}
+
+			if priceChanged {
+				out := map[string]any{
+					"action":          dec.action,
+					"plan_message_id": dec.planMessageID,
+					"approve":         dec.approve,
+					"status":          "approval_required",
+					"price_changed":   true,
+				}
+				if Globals.JSON {
+					if oerr := Out(out); oerr != nil {
+						return oerr
+					}
+				} else {
+					fmt.Printf("Price changed for %s (%s). Review the updated quote before approving again.\n", dec.action, dec.planMessageID)
+				}
+				return &ExitError{
+					Code: ExitApprovalRequired,
+					Err:  fmt.Errorf("price changed for %s %s; review and re-approve", dec.action, dec.planMessageID),
+				}
 			}
 
 			if !wait {
@@ -516,7 +555,7 @@ func newChatReplCmd() *cobra.Command {
 				if err != nil {
 					return &ExitError{Code: ExitGeneric, Err: err}
 				}
-				sendResp, err := pipe2.AssistantSendMessage(cmd.Context(), client, convPtr, line, nil, stylePtr, nil, idemKey)
+				sendResp, err := pipe2.AssistantSendMessage(cmd.Context(), client, convPtr, line, nil, stylePtr, nil, idemKey, nil, nil)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 					continue
@@ -606,8 +645,34 @@ func waitForChatTurn(
 					additionalCapMC: int(pending.approval.AdditionalMC),
 					note:            note,
 				}
-				if _, _, aerr := applyChatApproval(waitCtx, client, dec); aerr != nil {
+				_, priceChanged, aerr := applyChatApproval(waitCtx, client, dec)
+				if aerr != nil {
 					return classifyAPIError(aerr)
+				}
+				if priceChanged {
+					pCopy := pending.approval
+					out := chatStateOutput{
+						Status:          "approval_required",
+						ConversationID:  convID,
+						TurnID:          turnID,
+						PlanMessageID:   pCopy.PlanMessageID,
+						Reply:           "Plan price changed before starting. Review the updated quote and re-approve.",
+						PendingApproval: &pCopy,
+						NextCommand:     buildApproveCommand(convID, pCopy),
+						Messages:        msgs,
+						LatestTurn:      latestTurn,
+					}
+					if Globals.JSON {
+						if oerr := Out(out); oerr != nil {
+							return oerr
+						}
+					} else {
+						_ = printChatStateHuman(out)
+					}
+					return &ExitError{
+						Code: ExitApprovalRequired,
+						Err:  fmt.Errorf("price changed for plan %s; review and re-approve", pCopy.PlanMessageID),
+					}
 				}
 				answered[pending.cardKey] = true
 				if pending.approval.PlanMessageID != "" {
@@ -636,7 +701,7 @@ func waitForChatTurn(
 			}
 
 			var projects []chatProjectView
-			if projResp, perr := pipe2.GetChatProjects(waitCtx, client, convID); perr == nil && projResp != nil {
+			if projResp, perr := pipe2.GetConversationProjects(waitCtx, client, convID); perr == nil && projResp != nil {
 				projects = mapCLIChatProjects(projResp.Projects)
 			}
 			pCopy := pending.approval
@@ -666,21 +731,18 @@ func waitForChatTurn(
 		}
 
 		planStatus := findChatPlanStatus(msgs, activePlanID, turnID)
-		planTerminal := planStatus == "completed" || planStatus == "failed" || planStatus == "cancelled" || planStatus == "canceled" || planStatus == "declined"
+		planTerminal := isTerminalChatPlanStatus(planStatus)
 		turnTerminal := turnStatus == "completed" || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "canceled"
 		planStillRunning := planStatus == "running" || planStatus == "pending"
 
 		if (planTerminal || turnTerminal) && !planStillRunning {
 			var projects []chatProjectView
-			if projResp, perr := pipe2.GetChatProjects(waitCtx, client, convID); perr == nil && projResp != nil {
+			if projResp, perr := pipe2.GetConversationProjects(waitCtx, client, convID); perr == nil && projResp != nil {
 				projects = mapCLIChatProjects(projResp.Projects)
 			}
-			finalStatus := planStatus
+			finalStatus := normalizeChatFinalStatus(planStatus)
 			if finalStatus == "" {
-				finalStatus = turnStatus
-			}
-			if finalStatus == "canceled" {
-				finalStatus = "cancelled"
+				finalStatus = normalizeChatFinalStatus(turnStatus)
 			}
 			out := chatStateOutput{
 				Status:         finalStatus,
@@ -699,7 +761,7 @@ func waitForChatTurn(
 			} else {
 				_ = printChatStateHuman(out)
 			}
-			if finalStatus == "failed" || finalStatus == "cancelled" {
+			if finalStatus == "failed" || finalStatus == "cancelled" || finalStatus == "stopped" {
 				return &ExitError{Code: ExitGeneric, Err: fmt.Errorf("chat turn ended with status %s", finalStatus)}
 			}
 			return nil
@@ -775,7 +837,7 @@ func mapCLIChatMessages(rows []pipe2.GetMessagesMessages) []chatMessageView {
 	return out
 }
 
-func mapCLIChatProjects(rows []pipe2.GetChatProjectsProjects) []chatProjectView {
+func mapCLIChatProjects(rows []pipe2.GetConversationProjectsProjects) []chatProjectView {
 	out := make([]chatProjectView, 0, len(rows))
 	for _, p := range rows {
 		out = append(out, chatProjectView{
@@ -818,9 +880,44 @@ func isChatPendingStatus(s *string) bool {
 	return v == "" || v == "pending"
 }
 
+func isTerminalChatPlanStatus(status string) bool {
+	switch status {
+	case "completed", "done", "partly_done", "same", "failed", "cancelled", "canceled", "stopped", "declined":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeChatFinalStatus(status string) string {
+	switch status {
+	case "done":
+		return "completed"
+	case "partly_done":
+		return "partial"
+	case "canceled":
+		return "cancelled"
+	default:
+		return status
+	}
+}
+
+func isNewerChatMessage(m chatMessageView, idx int, hasBest bool, bestSeq int64, bestIdx int) bool {
+	if !hasBest {
+		return true
+	}
+	if m.Seq != bestSeq {
+		return m.Seq > bestSeq
+	}
+	return idx > bestIdx
+}
+
 func findChatPendingApproval(msgs []chatMessageView, turnID, activePlanID string, answered map[string]bool) *chatPendingCard {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	var bestNotice *chatPendingCard
+	var bestNoticeSeq int64
+	bestNoticeIdx := -1
+
+	for i, m := range msgs {
 		if !strings.EqualFold(m.Kind, "notice") || !isChatPendingStatus(m.Status) {
 			continue
 		}
@@ -837,10 +934,11 @@ func findChatPendingApproval(msgs []chatMessageView, turnID, activePlanID string
 		if activePlanID != "" && planID != "" && planID != activePlanID {
 			continue
 		}
+		var card *chatPendingCard
 		switch code {
 		case "checkpoint_ready":
 			previewURL, _ := part["storyboard_url"].(string)
-			return &chatPendingCard{
+			card = &chatPendingCard{
 				cardKey: key,
 				approval: chatPendingApproval{
 					Action:        "checkpoint",
@@ -861,7 +959,7 @@ func findChatPendingApproval(msgs []chatMessageView, turnID, activePlanID string
 					summary = strings.TrimSpace(reason)
 				}
 			}
-			return &chatPendingCard{
+			card = &chatPendingCard{
 				cardKey: key,
 				approval: chatPendingApproval{
 					Action:        "overage",
@@ -872,10 +970,20 @@ func findChatPendingApproval(msgs []chatMessageView, turnID, activePlanID string
 				},
 			}
 		}
+		if card != nil && isNewerChatMessage(m, i, bestNotice != nil, bestNoticeSeq, bestNoticeIdx) {
+			bestNotice = card
+			bestNoticeSeq = m.Seq
+			bestNoticeIdx = i
+		}
+	}
+	if bestNotice != nil {
+		return bestNotice
 	}
 
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	var bestPlan *chatPendingCard
+	var bestPlanSeq int64
+	bestPlanIdx := -1
+	for i, m := range msgs {
 		if !strings.EqualFold(m.Kind, "plan") || !isChatPendingStatus(m.Status) {
 			continue
 		}
@@ -886,58 +994,83 @@ func findChatPendingApproval(msgs []chatMessageView, turnID, activePlanID string
 		if answered != nil && answered[key] {
 			continue
 		}
-		return &chatPendingCard{
-			cardKey: key,
-			approval: chatPendingApproval{
-				Action:        "plan",
-				PlanMessageID: m.ID,
-				Summary:       strings.TrimSpace(m.Text),
-			},
+		if isNewerChatMessage(m, i, bestPlan != nil, bestPlanSeq, bestPlanIdx) {
+			bestPlan = &chatPendingCard{
+				cardKey: key,
+				approval: chatPendingApproval{
+					Action:        "plan",
+					PlanMessageID: m.ID,
+					Summary:       strings.TrimSpace(m.Text),
+				},
+			}
+			bestPlanSeq = m.Seq
+			bestPlanIdx = i
 		}
 	}
-	return nil
+	return bestPlan
 }
 
 func findChatPlanStatus(msgs []chatMessageView, planID, turnID string) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	found := false
+	var bestSeq int64
+	bestIdx := -1
+	bestStatus := ""
+	for i, m := range msgs {
 		if !strings.EqualFold(m.Kind, "plan") {
 			continue
 		}
-		if planID != "" && m.ID == planID {
-			if m.Status == nil {
-				return "pending"
-			}
-			return strings.ToLower(strings.TrimSpace(*m.Status))
+		matched := (planID != "" && m.ID == planID) || (planID == "" && turnID != "" && m.TurnID != nil && *m.TurnID == turnID)
+		if !matched {
+			continue
 		}
-		if planID == "" && turnID != "" && m.TurnID != nil && *m.TurnID == turnID {
+		if isNewerChatMessage(m, i, found, bestSeq, bestIdx) {
+			found = true
+			bestSeq = m.Seq
+			bestIdx = i
 			if m.Status == nil {
-				return "pending"
+				bestStatus = "pending"
+			} else {
+				bestStatus = strings.ToLower(strings.TrimSpace(*m.Status))
 			}
-			return strings.ToLower(strings.TrimSpace(*m.Status))
 		}
 	}
-	return ""
+	return bestStatus
 }
 
 func latestCLIAssistantReply(msgs []chatMessageView, turnID string) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	found := false
+	var bestSeq int64
+	bestIdx := -1
+	bestText := ""
+	for i, m := range msgs {
 		if !strings.EqualFold(m.Role, "assistant") || strings.TrimSpace(m.Text) == "" {
 			continue
 		}
 		if turnID != "" && m.TurnID != nil && *m.TurnID != "" && *m.TurnID != turnID {
 			continue
 		}
-		return strings.TrimSpace(m.Text)
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if strings.EqualFold(m.Role, "assistant") && strings.TrimSpace(m.Text) != "" {
-			return strings.TrimSpace(m.Text)
+		if isNewerChatMessage(m, i, found, bestSeq, bestIdx) {
+			found = true
+			bestSeq = m.Seq
+			bestIdx = i
+			bestText = strings.TrimSpace(m.Text)
 		}
 	}
-	return ""
+	if found {
+		return bestText
+	}
+	for i, m := range msgs {
+		if !strings.EqualFold(m.Role, "assistant") || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		if isNewerChatMessage(m, i, found, bestSeq, bestIdx) {
+			found = true
+			bestSeq = m.Seq
+			bestIdx = i
+			bestText = strings.TrimSpace(m.Text)
+		}
+	}
+	return bestText
 }
 
 func buildApproveCommand(convID string, p chatPendingApproval) string {

@@ -2,7 +2,7 @@
   "$schema": "https://code.claude.com/schemas/plugin-marketplace.json",
   "name": "pipe2-ai",
   "description": "Official Pipe2.ai plugins for Claude Code, Codex CLI, and ChatGPT agents. Ships the pipe2 CLI skill so agents can drive Pipe2.ai AI Video Editor workflows, run composable media pipelines, inspect jobs, and manage assets.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "author": {
     "name": "Pipe2.ai",
     "url": "https://pipe2.ai"
@@ -13,7 +13,7 @@
     {
       "name": "pipe2-cli",
       "description": "Pipe2.ai AI Video Editor command-line tool and agent skill. Use when driving video edits, running media pipelines, inspecting jobs, managing assets, or checking credits from an AI agent.",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "homepage": "https://pipe2.ai/docs/cli",
       "skills": [
         {

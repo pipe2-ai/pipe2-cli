@@ -475,10 +475,12 @@ pipe2 chat send [message] [flags]
 
 - `--asset` / `-a` (`stringSlice`) default `[]` — Asset UUID to attach (repeatable)
 - `--auto-approve` (`bool`) — Automatically approve plan, checkpoint, and overage cards while waiting
+- `--auto-approve-max-credits` (`float64`) default `0` — Automatically approve a proposed plan on the server if its ceiling fits within this credit cap (0-100)
 - `--conversation` / `-c` (`string`) — Existing conversation UUID (omit to start a new chat)
 - `--idempotency-key` (`string`) — Optional idempotency UUID
 - `--message` / `-m` (`string`) — Prompt or revision feedback (pass '-' to read stdin)
 - `--style-kit` (`string`) — Optional Style Kit UUID
+- `--unattended` (`bool`) — Run the turn autonomously without interactive forms or extra summary turns
 - `--wait` / `-w` (`bool`) — Wait until the turn settles or pauses for approval
 - `--wait-timeout` (`duration`) default `15m0s` — Maximum time to wait for a turn
 
